@@ -31,6 +31,9 @@ export default function PromptChainTool() {
 
   const [executing, setExecuting] = useState(false)
   const [inputVal, setInputVal] = useState('')
+  // Result of the latest real run: every step's actual AI output plus the final roast
+  const [lastRun, setLastRun] = useState<any>(null)
+  const [runError, setRunError] = useState<string | null>(null)
 
   // 1. 动态响应 Theme 切换
   useEffect(() => {
@@ -83,6 +86,8 @@ export default function PromptChainTool() {
 
   const selectChain = async (chain: any) => {
     setSelectedChain(chain)
+    setLastRun(null)
+    setRunError(null)
     fetchSteps(chain.id)
     fetchGenerations(chain.id)
   }
@@ -152,29 +157,39 @@ export default function PromptChainTool() {
     fetchSteps(selectedChain.id)
   }
 
-  // 执行 Chain 生成 Media
+  // Run the chain for real: the server sends each step to Gemini in order,
+  // feeding each step's output into the next, and saves the run to history
   const handleRunChain = async () => {
-    if (!selectedChain || steps.length === 0) return alert('Add steps before executing!')
+    if (!selectedChain) return
+    if (steps.length === 0) return setRunError('Add at least one step before running the chain.')
+    if (!inputVal.trim()) return setRunError('Enter a test topic first.')
     setExecuting(true)
+    setRunError(null)
+    setLastRun(null)
 
     try {
-      let logOutput = `[Execution Log for ${selectedChain.name}]\nInput: ${inputVal || 'Sample Input'}\n\n`
-      steps.forEach((st) => {
-        logOutput += `Step ${st.step_order} (${st.description || 'Step'}): ${st.prompt_template}\n-> Result processed successfully.\n\n`
+      const { data: { session } } = await supabase.auth.getSession()
+      const res = await fetch('/api/run-chain', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session?.access_token || ''}`,
+        },
+        body: JSON.stringify({ chainId: selectedChain.id, input: inputVal.trim() }),
       })
-      logOutput += `[Final Media Output Successfully Generated!]`
-
-      await supabase.from('chain_generations').insert([{
-        chain_id: selectedChain.id,
-        input_data: inputVal || 'Sample Input',
-        output_media: logOutput
-      }])
-
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || 'Chain run failed')
+      setLastRun({ input: inputVal.trim(), steps: data.steps, final: data.final })
       fetchGenerations(selectedChain.id)
+    } catch (err: any) {
+      setRunError(err.message || 'Chain run failed')
     } finally {
       setExecuting(false)
     }
   }
+
+  // Same trending topics students pick in the LionRoaRoast app, so tests match real usage
+  const TEST_TOPICS = ['Butler Library 24/7', 'Ferris vs John Jay Dining', '1 Train Weekend Delays', 'Carman vs River Hall', 'Lit Hum Final Exam']
 
   if (loading) {
     return <div className="min-h-screen flex items-center justify-center bg-slate-900 text-white">Loading...</div>
@@ -274,13 +289,39 @@ export default function PromptChainTool() {
                     </div>
                   </div>
 
-                  {/* 运行与生成媒体 */}
+                  {/* Run the chain against a real roast topic */}
                   <div className="bg-slate-900/40 border border-slate-800 p-6 rounded-3xl space-y-4">
-                    <h3 className="font-bold text-sm flex items-center gap-2"><Play className="w-4 h-4 text-emerald-400"/> Run Chain & Generate Media</h3>
-                    <div className="flex gap-3">
-                      <input type="text" placeholder="Input sample data..." value={inputVal} onChange={(e) => setInputVal(e.target.value)} className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-4 py-2 text-sm text-white" />
-                      <button onClick={handleRunChain} disabled={executing} className="px-5 py-2 bg-emerald-600 text-white font-bold text-xs rounded-xl">{executing ? 'Running...' : 'Generate Media'}</button>
+                    <h3 className="font-bold text-sm flex items-center gap-2"><Play className="w-4 h-4 text-emerald-400"/> Test This Chain on a Roast Topic</h3>
+                    <div className="flex flex-wrap gap-2">
+                      {TEST_TOPICS.map((topic) => (
+                          <button key={topic} type="button" onClick={() => setInputVal(topic)} disabled={executing} className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition ${inputVal === topic ? 'bg-emerald-600/20 border-emerald-500 text-emerald-300' : 'bg-slate-950/60 border-slate-800 text-slate-300 hover:border-slate-600'}`}>{topic}</button>
+                      ))}
                     </div>
+                    <div className="flex gap-3">
+                      <input type="text" placeholder="Enter a Columbia / NYC topic to roast..." value={inputVal} onChange={(e) => setInputVal(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && handleRunChain()} className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-4 py-2 text-sm text-white" />
+                      <button onClick={handleRunChain} disabled={executing} className="px-5 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-bold text-xs rounded-xl">{executing ? `Running ${steps.length} steps...` : 'Run Chain'}</button>
+                    </div>
+                    {executing && (
+                        <p className="text-xs text-emerald-300 animate-pulse">Sending each step to Gemini in order; every step uses the previous step's output...</p>
+                    )}
+                    {runError && (
+                        <p className="text-xs text-red-300 bg-red-950/40 border border-red-900/50 rounded-xl px-3 py-2">⚠️ {runError}</p>
+                    )}
+                    {lastRun && (
+                        <div className="space-y-3">
+                          <p className="text-xs font-bold text-slate-400 uppercase tracking-wider">Latest run · input: <span className="text-slate-200 normal-case">{lastRun.input}</span></p>
+                          {lastRun.steps.map((r: any, i: number) => (
+                              <div key={i} className="p-4 bg-slate-950/80 border border-slate-800 rounded-2xl">
+                                <p className="text-xs font-bold text-indigo-400 mb-1">Step {i + 1} · {r.description}</p>
+                                <p className="text-sm text-slate-200 whitespace-pre-wrap">{r.output}</p>
+                              </div>
+                          ))}
+                          <div className="p-4 bg-emerald-950/40 border border-emerald-700/60 rounded-2xl">
+                            <p className="text-xs font-bold text-emerald-400 mb-1">🔥 Final roast</p>
+                            <p className="text-base font-semibold text-emerald-100 whitespace-pre-wrap">{lastRun.final}</p>
+                          </div>
+                        </div>
+                    )}
                   </div>
 
                   {/* 查看生成的媒体历史 */}
@@ -324,6 +365,7 @@ export default function PromptChainTool() {
               <form onSubmit={handleSaveStep} className="bg-slate-900 border border-slate-800 p-6 rounded-3xl max-w-md w-full space-y-4">
                 <h3 className="font-bold text-lg">{editingStep ? 'Edit Step' : 'Create Step'}</h3>
                 <input type="text" placeholder="Step Description" value={stepForm.description} onChange={(e) => setStepForm({ ...stepForm, description: e.target.value })} className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm text-white" />
+                <p className="text-[11px] text-slate-400">Use <code className="text-indigo-300">{'{input}'}</code> for the test topic and <code className="text-indigo-300">{'{previous}'}</code> for the previous step's output.</p>
                 <textarea required placeholder="Prompt Template" value={stepForm.prompt_template} onChange={(e) => setStepForm({ ...stepForm, prompt_template: e.target.value })} className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm text-white h-24" />
                 <div className="flex justify-end gap-2">
                   <button type="button" onClick={() => setStepModal(false)} className="px-4 py-2 bg-slate-800 text-xs font-bold rounded-xl">Cancel</button>
